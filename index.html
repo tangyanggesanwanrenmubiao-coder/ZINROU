@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>P2P オンライン人狼</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --text: #f8fafc;
+    --accent: #ef4444;
+    --blue: #3b82f6;
+    --green: #10b981;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+  body { background: var(--bg); color: var(--text); margin: 0; padding: 16px; display: flex; justify-content: center; }
+  .container { width: 100%; max-width: 800px; }
+  h1, h2, h3 { margin-top: 0; }
+  .card { background: var(--card); padding: 20px; border-radius: 12px; margin-bottom: 16px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
+  input, select, button { padding: 10px 14px; border-radius: 8px; border: none; font-size: 15px; }
+  input, select { background: #334155; color: white; width: 100%; margin-bottom: 10px; }
+  button { background: var(--blue); color: white; cursor: pointer; font-weight: bold; transition: 0.2s; }
+  button:hover { opacity: 0.85; }
+  button:disabled { background: #475569; cursor: not-allowed; }
+  .btn-red { background: var(--accent); }
+  .btn-green { background: var(--green); }
+  .hidden { display: none !important; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+  .player-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .player-badge { background: #334155; padding: 8px 12px; border-radius: 20px; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+  .player-badge.dead { opacity: 0.4; text-decoration: line-through; background: #1e1b18; }
+  .chat-box { height: 260px; overflow-y: auto; background: #0b1120; padding: 12px; border-radius: 8px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .msg { padding: 6px 10px; border-radius: 6px; background: #1e293b; font-size: 14px; word-break: break-all; }
+  .msg.sys { background: rgba(59, 130, 246, 0.2); color: #93c5fd; font-weight: bold; }
+  .msg.wolf { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+  .msg.dead { background: rgba(148, 163, 184, 0.15); color: #94a3b8; font-style: italic; }
+  .role-banner { padding: 12px; border-radius: 8px; background: #334155; border-left: 5px solid var(--blue); margin-bottom: 16px; }
+  .role-banner.werewolf { border-color: var(--accent); }
+  .action-btn { width: 100%; margin-bottom: 6px; text-align: left; }
+  .row { display: flex; gap: 8px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>🐺 P2P オンライン人狼</h1>
+
+  <!-- ロビー画面 -->
+  <div id="lobby-screen" class="card">
+    <label>プレイヤー名</label>
+    <input type="text" id="username" placeholder="名前を入力（例：たろう）" maxlength="12">
+    
+    <div class="grid">
+      <div class="card" style="background:#0f172a; margin:0;">
+        <h3>部屋を作る（ホスト）</h3>
+        <button id="create-btn" class="btn-green" style="width:100%;">部屋を作成</button>
+      </div>
+      <div class="card" style="background:#0f172a; margin:0;">
+        <h3>部屋に入る（ゲスト）</h3>
+        <input type="text" id="join-id" placeholder="ホストの部屋IDを貼り付け">
+        <button id="join-btn" style="width:100%;">参加する</button>
+      </div>
+    </div>
+    <p id="status-text" style="color:var(--muted); margin-top:12px;"></p>
+  </div>
+
+  <!-- 待機室 -->
+  <div id="waiting-screen" class="card hidden">
+    <h2>待機室</h2>
+    <div id="host-info" class="hidden">
+      <p>以下の部屋IDを友達に送ってください：</p>
+      <div class="row">
+        <input type="text" id="room-id-display" readonly>
+        <button id="copy-id-btn">コピー</button>
+      </div>
+    </div>
+    <h3>参加プレイヤー (<span id="player-count">0</span>人)</h3>
+    <div id="waiting-players" class="player-list"></div>
+    
+    <div id="host-controls" class="hidden" style="margin-top:16px;">
+      <p style="font-size:13px; color:var(--muted);">※4人以上推奨（3人からテスト開始可能）</p>
+      <button id="start-game-btn" class="btn-red" style="width:100%;">ゲーム開始！</button>
+    </div>
+  </div>
+
+  <!-- ゲーム画面 -->
+  <div id="game-screen" class="hidden">
+    <div id="role-card" class="role-banner">
+      <strong id="my-role-title">役職: -</strong>
+      <div id="my-role-desc" style="font-size:13px; margin-top:4px;"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h2 id="phase-title" style="margin:0;">昼の議論</h2>
+        <button id="next-phase-btn" class="btn-red hidden">フェーズを進める（ホスト）</button>
+      </div>
+      <div id="game-players" class="player-list"></div>
+    </div>
+
+    <!-- アクションパネル（投票・夜行動） -->
+    <div id="action-panel" class="card hidden">
+      <h3 id="action-title">アクション</h3>
+      <div id="action-buttons"></div>
+    </div>
+
+    <!-- チャット -->
+    <div class="card">
+      <div id="chat-box" class="chat-box"></div>
+      <div class="row">
+        <input type="text" id="chat-input" placeholder="メッセージを入力..." style="margin:0;">
+        <button id="send-chat-btn">送信</button>
+      </div>
+    </div>
+
+    <button id="reset-btn" class="hidden" style="width:100%; margin-top:10px;">待機室に戻る（ホスト）</button>
+  </div>
+</div>
+
+<script>
+const ROLES = {
+  villager: { name: '村人', team: 'village', desc: '特殊能力はありません。議論と投票で人狼を見つけ出しましょう。' },
+  werewolf: { name: '人狼', team: 'wolf', desc: '夜に1人を襲撃できます。正体を隠して村人を減らしましょう。' },
+  seer:     { name: '占い師', team: 'village', desc: '夜に1人を占い、その人が「人狼」か「人間」かを知ることができます。' },
+  knight:   { name: '狩人', team: 'village', desc: '夜に1人を人狼の襲撃から守ることができます（自分は守れません）。' }
+};
+
+let peer = null;
+let isHost = false;
+let myId = '';
+let myName = '';
+let hostConn = null;
+let connections = {}; // ホスト用: peerId -> DataConnection
+
+// ゲーム状態（ホストが管理し全員に同期）
+let state = {
+  phase: 'waiting', // waiting, day, vote, night, ended
+  dayCount: 1,
+  players: [], // { id, name, role, alive }
+  votes: {},
+  nightActions: {}, // { wolfTarget, seerTarget, knightTarget }
+  actedPlayers: []
+};
+
+let myRole = null;
+let hasActed = false;
+
+const $ = id => document.getElementById(id);
+
+function addLog(text, type = '') {
+  const box = $('chat-box');
+  const div = document.createElement('div');
+  div.className = 'msg ' + type;
+  div.textContent = text;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+
+// --- P2P 初期化 ---
+$('create-btn').onclick = () => {
+  myName = $('username').value.trim() || 'ホスト';
+  isHost = true;
+  $('status-text').textContent = '部屋を作成中...';
+  peer = new Peer();
+
+  peer.on('open', id => {
+    myId = id;
+    state.players = [{ id: myId, name: myName, role: null, alive: true }];
+    $('lobby-screen').classList.add('hidden');
+    $('waiting-screen').classList.remove('hidden');
+    $('host-info').classList.remove('hidden');
+    $('host-controls').classList.remove('hidden');
+    $('room-id-display').value = id;
+    updateWaitingUI();
+  });
+
+  peer.on('connection', conn => {
+    conn.on('data', data => handleHostReceive(conn, data));
+    conn.on('close', () => {
+      delete connections[conn.peer];
+      state.players = state.players.filter(p => p.id !== conn.peer);
+      broadcastState();
+    });
+  });
+};
+
+$('join-btn').onclick = () => {
+  myName = $('username').value.trim() || 'ゲスト';
+  const targetId = $('join-id').value.trim();
+  if (!targetId) return alert('部屋IDを入力してください');
+
+  $('status-text').textContent = '接続中...';
+  peer = new Peer();
+
+  peer.on('open', id => {
+    myId = id;
+    hostConn = peer.connect(targetId);
+    hostConn.on('open', () => {
+      hostConn.send({ type: 'join', id: myId, name: myName });
+      $('lobby-screen').classList.add('hidden');
+      $('waiting-screen').classList.remove('hidden');
+    });
+    hostConn.on('data', data => handleClientReceive(data));
+    hostConn.on('close', () => alert('ホストとの接続が切れました'));
+  });
+};
+
+$('copy-id-btn').onclick = () => {
+  navigator.clipboard.writeText($('room-id-display').value);
+  alert('部屋IDをコピーしました！');
+};
+
+// --- 通信ハンドラ（ホスト側） ---
+function handleHostReceive(conn, data) {
+  if (data.type === 'join') {
+    if (state.phase !== 'waiting') return;
+    connections[conn.peer] = conn;
+    state.players.push({ id: data.id, name: data.name, role: null, alive: true });
+    broadcastState();
+  }
+  else if (data.type === 'chat') {
+    processChat(data.senderId, data.text);
+  }
+  else if (data.type === 'action') {
+    processAction(data.senderId, data.targetId);
+  }
+}
+
+function sendTo(peerId, payload) {
+  if (peerId === myId) {
+    handleClientReceive(payload);
+  } else if (connections[peerId]) {
+    connections[peerId].send(payload);
+  }
+}
+
+function broadcast(payload) {
+  handleClientReceive(payload);
+  Object.values(connections).forEach(conn => conn.send(payload));
+}
+
+function broadcastState() {
+  // 役職情報は隠蔽して送信
+  const safeState = {
+    ...state,
+    players: state.players.map(p => ({ id: p.id, name: p.name, alive: p.alive, role: state.phase === 'ended' ? p.role : null }))
+  };
+  broadcast({ type: 'state', state: safeState });
+}
+
+// --- 通信ハンドラ（クライアント共通） ---
+function handleClientReceive(data) {
+  if (data.type === 'state') {
+    state = data.state;
+    renderUI();
+  }
+  else if (data.type === 'role') {
+    myRole = data.role;
+    const r = ROLES[myRole];
+    $('role-card').className = 'role-banner ' + (myRole === 'werewolf' ? 'werewolf' : '');
+    $('my-role-title').textContent = `あなたの役職: 【${r.name}】`;
+    $('my-role-desc').textContent = r.desc;
+    if (data.wolves && data.wolves.length > 1) {
+      addLog(`仲間の人狼は: ${data.wolves.join(', ')} です`, 'wolf');
+    }
+  }
+  else if (data.type === 'log') {
+    addLog(data.text, data.logType);
+  }
+  else if (data.type === 'new_phase') {
+    hasActed = false;
+    renderUI();
+  }
+}
+
+// --- ゲーム進行ロジック（ホスト専用） ---
+$('start-game-btn').onclick = () => {
+  const n = state.players.length;
+  if (n < 3) return alert('最低3人必要です');
+
+  // 役職配分
+  let deck = ['werewolf', 'seer', 'knight'];
+  if (n >= 6) deck.push('werewolf');
+  while (deck.length < n) deck.push('villager');
+  deck = deck.slice(0, n).sort(() => Math.random() - 0.5);
+
+  state.players.forEach((p, i) => {
+    p.role = deck[i];
+    p.alive = true;
+  });
+
+  const wolfNames = state.players.filter(p => p.role === 'werewolf').map(p => p.name);
+  state.players.forEach(p => {
+    sendTo(p.id, {
+      type: 'role',
+      role: p.role,
+      wolves: p.role === 'werewolf' ? wolfNames : null
+    });
+  });
+
+  state.dayCount = 1;
+  startPhase('day');
+};
+
+function startPhase(phase) {
+  state.phase = phase;
+  state.votes = {};
+  state.nightActions = {};
+  state.actedPlayers = [];
+
+  if (phase === 'day') {
+    broadcast({ type: 'log', text: `=== ${state.dayCount}日目の朝になりました ===`, logType: 'sys' });
+  } else if (phase === 'vote') {
+    broadcast({ type: 'log', text: `=== 投票の時間です。処刑する人を選んでください ===`, logType: 'sys' });
+  } else if (phase === 'night') {
+    broadcast({ type: 'log', text: `=== 夜になりました。能力者は行動してください ===`, logType: 'sys' });
+  }
+
+  broadcast({ type: 'new_phase' });
+  broadcastState();
+}
+
+$('next-phase-btn').onclick = () => {
+  if (state.phase === 'day') startPhase('vote');
+  else if (state.phase === 'vote') resolveVote();
+  else if (state.phase === 'night') resolveNight();
+};
+
+function processAction(senderId, targetId) {
+  if (state.actedPlayers.includes(senderId)) return;
+  const actor = state.players.find(p => p.id === senderId);
+  if (!actor || !actor.alive) return;
+
+  state.actedPlayers.push(senderId);
+
+  if (state.phase === 'vote') {
+    state.votes[senderId] = targetId;
+    const aliveCount = state.players.filter(p => p.alive).length;
+    broadcast({ type: 'log', text: `${actor.name} が投票しました (${state.actedPlayers.length}/${aliveCount})`, logType: 'sys' });
+    if (state.actedPlayers.length >= aliveCount) resolveVote();
+  }
+  else if (state.phase === 'night') {
+    const target = state.players.find(p => p.id === targetId);
+    if (actor.role === 'werewolf') state.nightActions.wolfTarget = targetId;
+    if (actor.role === 'knight') state.nightActions.knightTarget = targetId;
+    if (actor.role === 'seer') {
+      const isWolf = target.role === 'werewolf';
+      sendTo(senderId, { type: 'log', text: `【占い結果】${target.name} は ${isWolf ? '「人狼」' : '「人間」'} です。`, logType: 'sys' });
+    }
+    broadcastState();
+  }
+}
+
+function resolveVote() {
+  const counts = {};
+  Object.values(state.votes).forEach(tid => counts[tid] = (counts[tid] || 0) + 1);
+  let max = 0, executedId = null, tie = false;
+  for (const [tid, c] of Object.entries(counts)) {
+    if (c > max) { max = c; executedId = tid; tie = false; }
+    else if (c === max) { tie = true; }
+  }
+
+  if (!executedId || tie) {
+    broadcast({ type: 'log', text: '投票が同数または無投票のため、本日の処刑はありませんでした。', logType: 'sys' });
+  } else {
+    const p = state.players.find(x => x.id === executedId);
+    p.alive = false;
+    broadcast({ type: 'log', text: `投票の結果、${p.name} が処刑されました。`, logType: 'sys' });
+  }
+
+  if (!checkWinCondition()) startPhase('night');
+}
+
+function resolveNight() {
+  const { wolfTarget, knightTarget } = state.nightActions;
+  if (wolfTarget && wolfTarget !== knightTarget) {
+    const victim = state.players.find(p => p.id === wolfTarget);
+    if (victim) {
+      victim.alive = false;
+      broadcast({ type: 'log', text: `朝になると、${victim.name} が無惨な姿で発見されました...`, logType: 'sys' });
+    }
+  } else {
+    broadcast({ type: 'log', text: '昨晩は誰も犠牲になりませんでした。', logType: 'sys' });
+  }
+
+  if (!checkWinCondition()) {
+    state.dayCount++;
+    startPhase('day');
+  }
+}
+
+function checkWinCondition() {
+  const alive = state.players.filter(p => p.alive);
+  const wolves = alive.filter(p => p.role === 'werewolf').length;
+  const humans = alive.length - wolves;
+
+  if (wolves === 0) {
+    endGame('村人陣営の勝利です！すべての人狼を追放しました。');
+    return true;
+  }
+  if (wolves >= humans) {
+    endGame('人狼陣営の勝利です！村は人狼に支配されました。');
+    return true;
+  }
+  return false;
+}
+
+function endGame(msg) {
+  state.phase = 'ended';
+  broadcast({ type: 'log', text: `🎉 ゲーム終了！ ${msg}`, logType: 'sys' });
+  broadcastState();
+}
+
+$('reset-btn').onclick = () => {
+  state.phase = 'waiting';
+  state.players.forEach(p => { p.role = null; p.alive = true; });
+  broadcastState();
+};
+
+// --- チャット処理 ---
+function processChat(senderId, text) {
+  const sender = state.players.find(p => p.id === senderId);
+  if (!sender) return;
+
+  // 死亡者は霊界チャットのみ
+  if (!sender.alive && state.phase !== 'ended') {
+    state.players.filter(p => !p.alive).forEach(p => {
+      sendTo(p.id, { type: 'log', text: `[霊界] ${sender.name}: ${text}`, logType: 'dead' });
+    });
+    return;
+  }
+
+  // 夜は人狼同士のみチャット可能
+  if (state.phase === 'night') {
+    if (sender.role === 'werewolf') {
+      state.players.filter(p => p.role === 'werewolf' || !p.alive).forEach(p => {
+        sendTo(p.id, { type: 'log', text: `[人狼] ${sender.name}: ${text}`, logType: 'wolf' });
+      });
+    }
+    return;
+  }
+
+  broadcast({ type: 'log', text: `${sender.name}: ${text}` });
+}
+
+function sendChat() {
+  const text = $('chat-input').value.trim();
+  if (!text) return;
+  $('chat-input').value = '';
+  if (isHost) processChat(myId, text);
+  else hostConn.send({ type: 'chat', senderId: myId, text });
+}
+$('send-chat-btn').onclick = sendChat;
+$('chat-input').onkeydown = e => { if (e.key === 'Enter') sendChat(); };
+
+// --- UI描画 ---
+function updateWaitingUI() {
+  $('player-count').textContent = state.players.length;
+  $('waiting-players').innerHTML = state.players.map(p =>
+    `<div class="player-badge">👤 ${p.name}</div>`
+  ).join('');
+}
+
+function renderUI() {
+  if (state.phase === 'waiting') {
+    $('waiting-screen').classList.remove('hidden');
+    $('game-screen').classList.add('hidden');
+    updateWaitingUI();
+    return;
+  }
+
+  $('waiting-screen').classList.add('hidden');
+  $('game-screen').classList.remove('hidden');
+
+  const phaseNames = {
+    day: `☀️ ${state.dayCount}日目 - 昼の議論`,
+    vote: `🗳️ ${state.dayCount}日目 - 投票`,
+    night: `🌙 ${state.dayCount}日目 - 夜`,
+    ended: `🏁 ゲーム終了`
+  };
+  $('phase-title').textContent = phaseNames[state.phase];
+
+  if (isHost) {
+    $('next-phase-btn').classList.toggle('hidden', state.phase === 'ended');
+    $('reset-btn').classList.toggle('hidden', state.phase !== 'ended');
+  }
+
+  // プレイヤー一覧
+  $('game-players').innerHTML = state.players.map(p => {
+    const roleLabel = state.phase === 'ended' && p.role ? ` [${ROLES[p.role].name}]` : '';
+    return `<div class="player-badge ${p.alive ? '' : 'dead'}">
+      ${p.alive ? '🟢' : '💀'} ${p.name}${roleLabel}
+    </div>`;
+  }).join('');
+
+  // アクションパネル
+  const me = state.players.find(p => p.id === myId);
+  const panel = $('action-panel');
+  const btns = $('action-buttons');
+  btns.innerHTML = '';
+
+  if (!me || !me.alive || hasActed || state.phase === 'day' || state.phase === 'ended') {
+    panel.classList.add('hidden');
+    return;
+  }
+
+  if (state.phase === 'vote') {
+    panel.classList.remove('hidden');
+    $('action-title').textContent = '処刑する人に投票してください';
+    state.players.filter(p => p.alive && p.id !== myId).forEach(target => {
+      const b = document.createElement('button');
+      b.className = 'action-btn';
+      b.textContent = `👉 ${target.name} に投票`;
+      b.onclick = () => submitAction(target.id);
+      btns.appendChild(b);
+    });
+  }
+  else if (state.phase === 'night') {
+    if (myRole === 'villager') {
+      panel.classList.add('hidden');
+      return;
+    }
+    panel.classList.remove('hidden');
+    const titles = { werewolf: '襲撃する相手を選択', seer: '占う相手を選択', knight: '護衛する相手を選択' };
+    $('action-title').textContent = titles[myRole];
+
+    state.players.filter(p => p.alive && p.id !== myId).forEach(target => {
+      if (myRole === 'werewolf' && target.role === 'werewolf') return;
+      const b = document.createElement('button');
+      b.className = 'action-btn btn-red';
+      b.textContent = `🎯 ${target.name}`;
+      b.onclick = () => submitAction(target.id);
+      btns.appendChild(b);
+    });
+  }
+}
+
+function submitAction(targetId) {
+  hasActed = true;
+  $('action-panel').classList.add('hidden');
+  if (isHost) processAction(myId, targetId);
+  else hostConn.send({ type: 'action', senderId: myId, targetId });
+}
+</script>
+</body>
+</html>
